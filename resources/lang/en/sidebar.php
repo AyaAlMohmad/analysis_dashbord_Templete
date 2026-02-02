@@ -51,7 +51,9 @@ return [
     'system_management_permissions'=>'Permissions',
     'staff_tree'=>'Staff Tree',
     'cost_legislator'=>'Cost Legislator',
-    
+      'cancellations' => 'cancellations',
+    'calls_reports' => 'Calls Reports',
+    'reserved-units' => 'Reserved Units',
 
 
 ];

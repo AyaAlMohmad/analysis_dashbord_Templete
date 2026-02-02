@@ -12,13 +12,13 @@ class DashboardController extends Controller
     public function index()
     {
         $comparisonData = [
-            'villa_summary'    => $this->compareVillaSummary(),
-            'leads_timeline'   => $this->compareLeadsActivity(),
-            'leads_status'     => $this->compareLeadsStatus(),
-            'appointments'     => $this->compareAppointments1(),
-            'call_logs'        => $this->compareCallLogs(),
-            'items'            => $this->compareItems1(),
-            'leads_sources'    => $this->compareLeadsSources(),
+              'villa_summary'    => $this->compareVillaSummary(),
+              'leads_timeline'   => $this->compareLeadsActivity(),
+              'leads_status'     => $this->compareLeadsStatus(),
+              'appointments'     => $this->compareAppointments1(),
+              'call_logs'        => $this->compareCallLogs(),
+              'items'            => $this->compareItems1(),
+              'leads_sources'    => $this->compareLeadsSources(),
         ];
 // dd($comparisonData);
         $progressData = $this->getProjectProgress();

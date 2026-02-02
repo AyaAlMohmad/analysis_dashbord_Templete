@@ -61,6 +61,10 @@ class User extends Authenticatable
     protected $appends = [
         'profile_photo_url',
     ];
+    public function getIsAdminAttribute()
+{
+    return (bool) $this->attributes['is_admin'];
+}
       public function roles()
     {
         return $this->belongsToMany(Role::class, 'role_user');
@@ -120,6 +124,7 @@ class User extends Authenticatable
                $this->hasPermission('manage_permissions') ||
                $this->hasPermission('manage_project_plans');
     }
+    
 
     /**
      * الصلاحيات الخاصة بالمشاريع - جميع الدوال المطلوبة
@@ -194,4 +199,13 @@ class User extends Authenticatable
     {
         return $this->hasPermission('manage_permissions') || $this->isAdmin();
     }
+     public function userCan($permissionName)
+{
+    // إذا كان admin، أعطيه جميع الصلاحيات
+    if ($this->is_admin) {
+        return true;
+    }
+
+    return $this->hasPermission($permissionName);
+}
 }

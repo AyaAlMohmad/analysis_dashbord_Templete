@@ -1,7 +1,7 @@
 <?php
 // app/Http/Controllers/ProjectPlanController.php
 
-namespace App\Http\Controllers;
+/*namespace App\Http\Controllers;
 
 use App\Models\ProjectPlan; // تأكد من هذا الاستيراد
 use App\Models\User;

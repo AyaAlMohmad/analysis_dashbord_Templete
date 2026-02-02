@@ -2,244 +2,316 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use App\Models\Project;
+use App\Models\BudgetItem;
+use Illuminate\Support\Facades\DB;
 
 class CostLegislatorController extends Controller
 {
+  public function index($site, $id = null)
+{
+    // جلب كل المشاريع لهذا الموقع مع العلاقات المطلوبة
+    $projects = Project::where('site', $site)->with('budgetItems')->get();
 
-    public function index()
-    {
-        return view('cost_legislator.index');
+    $project = null;
+    $budget = (object) []; // دائمًا كائن لتفادي أخطاء في ال view
+    $action = route('admin.cost_legislator.store', $site);
+    $method = 'POST';
+    $scriptPath = asset('vendor/cost_legislator/scripts.js');
+
+    if ($id) {
+        // إذا مررنا id نعرض ذلك المشروع (تحرير)
+        $project = Project::where('site', $site)->with('budgetItems')->findOrFail($id);
+    } elseif ($projects->isNotEmpty()) {
+        // إذا لم يمرر id لكن توجد مشاريع للموقع نأخذ أول مشروع تلقائياً
+        $project = $projects->first();
     }
 
-
-    public function calculate(Request $request)
-    {
-        // التحقق من الصلاحيات
-        if (!auth()->check() || !auth()->user()->is_admin) {
-            abort(403, 'Unauthorized');
+    if ($project) {
+        // إذا وجد مشروع: نحضر الـmeta و نحوله لكائن (stdClass) حتى تعمل $budget->field في الBlade
+        $meta = $project->meta ?? null;
+        if ($meta && is_string($meta)) {
+            $decoded = json_decode($meta, true);
+            // إذا أردت أن يكون قابل للوصول كـ $budget->villa_count استخدم cast to object
+            $budget = (object) ($decoded ?: []);
+        } elseif (is_array($meta)) {
+            $budget = (object) $meta;
+        } elseif (is_object($meta)) {
+            $budget = $meta;
+        } else {
+            $budget = (object) [];
         }
 
-        // التحقق من البيانات المدخلة
-        $validated = $request->validate([
-            'villa_count' => 'required|integer|min:0',
-            'townhouse_count' => 'required|integer|min:0',
-            'apartment_count' => 'required|integer|min:0',
-            'villa_price' => 'required|numeric|min:0',
-            'townhouse_price' => 'required|numeric|min:0',
-            'apartment_price' => 'required|numeric|min:0',
-            'sales_months' => 'required|integer|min:1',
-            'cost_ratio' => 'required|numeric|min:0'
-        ]);
-
-
-        $results = $this->performCalculations($validated);
-
-
-        session([
-            'cost_calculation_data' => $validated,
-            'cost_calculation_results' => $results
-        ]);
-
-
-        return view('cost_legislator.results', [
-            'data' => $validated,
-            'results' => $results
-        ]);
+        // ضبط بيانات النموذج لتعمل كـ update
+        $action = route('admin.cost_legislator.update', [$site, $project->id]);
+        $method = 'PUT';
+    } else {
+        // لا توجد بيانات: نعرض نموذج جديد (افتراضياته في الBlade تبقى كما هي)
+        $budget = (object) [];
+        $action = route('admin.cost_legislator.store', $site);
+        $method = 'POST';
     }
 
+    return view('cost_legislator.index', compact('projects', 'project', 'budget', 'action', 'method', 'site', 'scriptPath'));
+}
 
 
-    private function performCalculations($data)
+   public function store(Request $request, $site)
+{
+    $validated = $this->validateRequest($request);
+
+    DB::beginTransaction();
+    try {
+        $data = $this->gatherBudgetData($request);
+
+        $project = Project::create([
+            'name' => $request->input('name', 'Budget Project'),
+            'site' => $site,
+            'meta' => json_encode($data),
+        ]);
+
+        $this->storeBudgetItems($project->id, $request);
+
+        DB::commit();
+
+        // بعد الإنشاء - نعيد التوجيه إلى صفحة القائمة مع فتح المشروع (عرض بياناته)
+        return redirect()->route('admin.cost_legislator.index', [$site, $project->id])
+                         ->with('success', 'تم الحفظ بنجاح');
+    } catch (\Throwable $e) {
+        DB::rollBack();
+        return redirect()->back()->with('error', 'خطأ أثناء الحفظ: ' . $e->getMessage());
+    }
+}
+
+
+    public function update(Request $request, $site, $id)
     {
+        $validated = $this->validateRequest($request);
 
-        $totalUnits = $data['villa_count'] + $data['townhouse_count'] + $data['apartment_count'];
+        $project = Project::where('site', $site)->findOrFail($id);
 
-        // حساب إجمالي قيمة المشروع
-        $totalProjectValue = ($data['villa_count'] * $data['villa_price']) +
-            ($data['townhouse_count'] * $data['townhouse_price']) +
-            ($data['apartment_count'] * $data['apartment_price']);
+        DB::beginTransaction();
+        try {
+            $data = $this->gatherBudgetData($request);
 
-        // 1- تكلفة المواد والتجهيزات التسويقية الثابتة
-        $fixedMarketingItems = [
-            ['name' => 'هوية', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 5000],
-            ['name' => 'تأسيس موقع الكتروني المشروع', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 15000],
-            ['name' => 'الافتتاح', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 50000],
-            ['name' => 'مطبوعات', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 20000],
-            ['name' => 'النظام', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 30000],
-            ['name' => '3d movie', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 80000],
-            ['name' => 'Interior design', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 100000],
-            ['name' => 'أخرى', 'payment_method' => 'تدفع على كذا دفعة حسب الحاجة', 'notes' => 'مثل لوحات إعلانية بالشوارع وغيرها', 'cost' => 50000],
-            ['name' => 'أجهزة', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 40000],
-            ['name' => 'مجسمات عرض', 'payment_method' => 'مرة واحدة في بداية المشروع', 'notes' => '', 'cost' => 75000],
-        ];
+            $project->meta = json_encode($data);
+            $project->name = $request->input('name', $project->name);
+            $project->save();
 
-        $fixedMarketingCost = collect($fixedMarketingItems)->sum('cost');
+            $project->budgetItems()->delete();
+            $this->storeBudgetItems($project->id, $request);
 
-        // 2- تكلفة تسويق المشروع الدورية
-        $recurringMarketingItems = [
-            ['name' => 'الحملات الاعلانية', 'payment_method' => 'مبلغ شهري', 'monthly_amount' => 10000, 'notes' => '', 'total_cost' => 10000 * $data['sales_months']],
-            ['name' => 'اشتراكات وانظمة اخرى', 'payment_method' => 'مبلغ شهري', 'monthly_amount' => 3000, 'notes' => '', 'total_cost' => 3000 * $data['sales_months']],
-            ['name' => 'انتاج فني', 'payment_method' => 'مبلغ شهري', 'monthly_amount' => 2000, 'notes' => '', 'total_cost' => 2000 * $data['sales_months']],
-            ['name' => 'عروض استرداد نقدي للعملاء', 'payment_method' => 'يدفع على فترات طوال مدة المشروع (ليس مبلغ ثابت)', 'monthly_amount' => 1500, 'notes' => '', 'total_cost' => 1500 * $data['sales_months']],
-            ['name' => 'معارض وفعاليات', 'payment_method' => 'يدفع على فترات طوال مدة المشروع (ليس مبلغ ثابت)', 'monthly_amount' => 1500, 'notes' => '', 'total_cost' => 1500 * $data['sales_months']],
-            ['name' => 'مؤثرين', 'payment_method' => 'يدفع على فترات طوال مدة المشروع (ليس مبلغ ثابت)', 'monthly_amount' => 900, 'notes' => '', 'total_cost' => 900 * $data['sales_months']],
-        ];
+            DB::commit();
 
-        $recurringMarketingMonthly = collect($recurringMarketingItems)->sum('monthly_amount');
-        $recurringMarketingCost = $recurringMarketingMonthly * $data['sales_months'];
-
-        // 3- التكلفة الشهرية لموظفين المبيعات والاستشارات
-        $salesStaffItems = [
-            ['position' => 'مشرف مبيعات', 'payment_method' => 'مبلغ شهري', 'salary' => 8000, 'employee_count' => 1, 'monthly_cost' => 8000, 'notes' => '', 'total_cost' => 8000 * $data['sales_months']],
-            ['position' => 'ممثل مبيعات', 'payment_method' => 'مبلغ شهري', 'salary' => 6000, 'employee_count' => 4, 'monthly_cost' => 24000, 'notes' => '', 'total_cost' => 24000 * $data['sales_months']],
-            ['position' => 'متابع عقود', 'payment_method' => 'مبلغ شهري', 'salary' => 5000, 'employee_count' => 1, 'monthly_cost' => 5000, 'notes' => '', 'total_cost' => 5000 * $data['sales_months']],
-            ['position' => 'مشرف مبيعات هاتفية', 'payment_method' => 'مبلغ شهري', 'salary' => 7000, 'employee_count' => 1, 'monthly_cost' => 7000, 'notes' => '', 'total_cost' => 7000 * $data['sales_months']],
-            ['position' => 'كول سنتر', 'payment_method' => 'مبلغ شهري', 'salary' => 4500, 'employee_count' => 4, 'monthly_cost' => 18000, 'notes' => '', 'total_cost' => 18000 * $data['sales_months']],
-        ];
-
-        $salesStaffMonthly = collect($salesStaffItems)->sum('monthly_cost');
-        $salesStaffTotal = $salesStaffMonthly * $data['sales_months'];
-
-        // تكلفة شركات الاستشارات
-        $consultancyItems = [
-            ['company' => 'شركة الكيان المتحدة', 'payment_method' => 'مبلغ شهري', 'notes' => '', 'monthly_amount' => 15000, 'total_cost' => 15000 * $data['sales_months']],
-            ['company' => 'شركة دار الارجوان (مسار)', 'payment_method' => 'مبلغ شهري', 'notes' => '', 'monthly_amount' => 10000, 'total_cost' => 10000 * $data['sales_months']],
-        ];
-
-        $consultancyMonthly = collect($consultancyItems)->sum('monthly_amount');
-        $consultancyTotal = $consultancyMonthly * $data['sales_months'];
-        $salesStaffCost = $salesStaffTotal + $consultancyTotal;
-
-        // 4- المصاريف العمومية الدورية
-        $operationalItems = [
-            ['name' => 'مصاريف تشغيلية لوجستية وتشغيل مراكز ومكاتب بيع', 'payment_method' => 'مبلغ شهري تقريبي', 'notes' => '', 'monthly_amount' => 1000, 'total_cost' => 1000 * $data['sales_months']],
-        ];
-
-        $operationalMonthly = collect($operationalItems)->sum('monthly_amount');
-        $operationalCost = $operationalMonthly * $data['sales_months'];
-
-        // توزيع العمولات
-        $commissionItems = [
-            ['name' => 'استشاري المبيعات', 'payment_method' => 'الوحده المباعه', 'notes' => '', 'unit_amount' => 2000, 'total_cost' => 2000 * $totalUnits],
-            ['name' => 'مركز الاتصال', 'payment_method' => 'الوحده المباعه', 'notes' => '', 'unit_amount' => 500, 'total_cost' => 500 * $totalUnits],
-            ['name' => 'عمولة مدير ومشرف المبيعات', 'payment_method' => 'الوحده المباعه', 'notes' => '0.2', 'unit_amount' => 400, 'total_cost' => 400 * $totalUnits],
-            ['name' => 'عمولة قسم التسويق', 'payment_method' => 'الوحده المباعه', 'notes' => '', 'unit_amount' => 1000, 'total_cost' => 1000 * $totalUnits],
-            ['name' => 'عمولة شركة الكيان المتحدة', 'payment_method' => 'الوحده المباعه', 'notes' => '', 'unit_amount' => 1500, 'total_cost' => 1500 * $totalUnits],
-            ['name' => 'عمولة شركة دار الارجوان (مسار)', 'payment_method' => 'الوحده المباعه', 'notes' => '', 'unit_amount' => 1000, 'total_cost' => 1000 * $totalUnits],
-        ];
-
-        $commissionUnitTotal = collect($commissionItems)->sum('unit_amount');
-        $commissionCost = collect($commissionItems)->sum('total_cost');
-
-        // إجمالي التكاليف
-        $totalCostBeforeCommission = $fixedMarketingCost + $recurringMarketingCost + $salesStaffCost + $operationalCost;
-        $totalCost = $totalCostBeforeCommission + $commissionCost;
-
-        return [
-            'total_units' => $totalUnits,
-            'total_project_value' => $totalProjectValue,
-
-            // التكاليف الأساسية
-            'fixed_marketing_cost' => $fixedMarketingCost,
-            'recurring_marketing_cost' => $recurringMarketingCost,
-            'sales_staff_cost' => $salesStaffCost,
-            'operational_cost' => $operationalCost,
-            'total_cost_before_commission' => $totalCostBeforeCommission,
-            'commission_cost' => $commissionCost,
-            'total_cost' => $totalCost,
-
-            // البيانات التفصيلية
-            'fixed_marketing_items' => $fixedMarketingItems,
-            'recurring_marketing_items' => $recurringMarketingItems,
-            'recurring_marketing_monthly' => $recurringMarketingMonthly,
-            'sales_staff_items' => $salesStaffItems,
-            'sales_staff_monthly' => $salesStaffMonthly,
-            'sales_staff_total' => $salesStaffTotal,
-            'consultancy_items' => $consultancyItems,
-            'consultancy_monthly' => $consultancyMonthly,
-            'consultancy_total' => $consultancyTotal,
-            'operational_items' => $operationalItems,
-            'operational_monthly' => $operationalMonthly,
-            'commission_items' => $commissionItems,
-            'commission_unit_total' => $commissionUnitTotal,
-        ];
+            return redirect()->route('admin.cost_legislator.index', [$site, $project->id])->with('success', 'Updated');
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return redirect()->back()->with('error', 'خطأ أثناء التحديث: ' . $e->getMessage());
+        }
     }
 
-
-    public function export(Request $request)
+    protected function gatherBudgetData(Request $request)
     {
-        // التحقق من الصلاحيات
-        if (!auth()->check() || !auth()->user()->is_admin) {
-            abort(403, 'Unauthorized');
+        return $request->except(['_token','_method']);
+    }
+
+    protected function storeBudgetItems(int $projectId, Request $request)
+    {
+        $items = [
+            ['section' => 'fixed', 'key' => 'identity', 'title' => 'هوية', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'website', 'title' => 'تأسيس موقع الكتروني المشروع', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'opening', 'title' => 'الافتتاح', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'printing', 'title' => 'مطبوعات', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'system', 'title' => 'النظام', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'movie', 'title' => '3d movie', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'design', 'title' => 'Interior design', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'other', 'title' => 'أخرى', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'devices', 'title' => 'أجهزة', 'type' => 'single'],
+            ['section' => 'fixed', 'key' => 'models', 'title' => 'مجسمات عرض', 'type' => 'single'],
+
+            ['section' => 'periodic', 'key' => 'ads', 'title' => 'الحملات الاعلانية', 'type' => 'monthly_total'],
+            ['section' => 'periodic', 'key' => 'subscriptions', 'title' => 'اشتراكات وانظمة اخرى', 'type' => 'monthly_total'],
+            ['section' => 'periodic', 'key' => 'production', 'title' => 'انتاج فني', 'type' => 'monthly_total'],
+            ['section' => 'periodic', 'key' => 'cashback', 'title' => 'عروض استرداد نقدي للعملاء', 'type' => 'monthly_total'],
+            ['section' => 'periodic', 'key' => 'events', 'title' => 'معارض وفعاليات', 'type' => 'monthly_total'],
+            ['section' => 'periodic', 'key' => 'influencers', 'title' => 'مؤثرين', 'type' => 'monthly_total'],
+
+            ['section' => 'staff', 'key' => 'supervisor', 'title' => 'مشرف مبيعات', 'type' => 'salary'],
+            ['section' => 'staff', 'key' => 'sales_rep', 'title' => 'ممثل مبيعات', 'type' => 'salary'],
+            ['section' => 'staff', 'key' => 'contracts', 'title' => 'متابع عقود', 'type' => 'salary'],
+            ['section' => 'staff', 'key' => 'phone_supervisor', 'title' => 'مشرف مبيعات هاتفية', 'type' => 'salary'],
+            ['section' => 'staff', 'key' => 'call_center', 'title' => 'كول سنتر', 'type' => 'salary'],
+
+            ['section' => 'consultant', 'key' => 'kayan', 'title' => 'شركة الكيان المتحدة', 'type' => 'monthly_total'],
+            ['section' => 'consultant', 'key' => 'masar', 'title' => 'شركة دار الارجوان (مسار)', 'type' => 'monthly_total'],
+
+            ['section' => 'general', 'key' => 'operational', 'title' => 'مصاريف تشغيلية لوجستية وتشغيل مراكز ومكاتب بيع', 'type' => 'monthly_total'],
+
+            ['section' => 'commission', 'key' => 'consultant_commission', 'title' => 'استشاري المبيعات', 'type' => 'commission'],
+            ['section' => 'commission', 'key' => 'call_center_commission', 'title' => 'مركز الاتصال', 'type' => 'commission'],
+            ['section' => 'commission', 'key' => 'supervisor_commission', 'title' => 'عمولة مدير ومشرف المبيعات', 'type' => 'commission'],
+            ['section' => 'commission', 'key' => 'marketing_commission', 'title' => 'عمولة قسم التسويق', 'type' => 'commission'],
+            ['section' => 'commission', 'key' => 'kayan_commission', 'title' => 'عمولة شركة الكيان المتحدة', 'type' => 'commission'],
+            ['section' => 'commission', 'key' => 'masar_commission', 'title' => 'عمولة شركة دار الارجوان (مسار)', 'type' => 'commission'],
+        ];
+
+        $order = 1;
+        $toInsert = [];
+
+        foreach ($items as $item) {
+            $k = $item['key'];
+
+            if ($item['type'] === 'single') {
+                $totalKey = $k . '_cost';
+                $notesKey = $k . '_notes';
+                $paymentKey = $k . '_payment_method';
+
+                $total = $this->toDecimal($request->input($totalKey), true);
+
+                // skip entirely empty (all zeros) if desired:
+                // if ($total == 0.00) { continue; }
+
+                $toInsert[] = [
+                    'project_id' => $projectId,
+                    'section' => $item['section'],
+                    'title' => $item['title'],
+                    'notes' => $request->input($notesKey, ''),
+                    'payment_method' => $request->input($paymentKey, ''),
+                    'unit_amount' => 0.00,
+                    'monthly_amount' => 0.00,
+                    'total_amount' => $total,
+                    'quantity' => null,
+                    'order' => $order++,
+                ];
+            }
+
+            if ($item['type'] === 'monthly_total') {
+                $monthlyKey = $k . '_monthly_cost';
+                $totalKey = $k . '_total_cost';
+                $notesKey = $k . '_notes';
+                $paymentKey = $k . '_payment_method';
+
+                $monthly = $this->toDecimal($request->input($monthlyKey), true);
+                $total = $this->toDecimal($request->input($totalKey), true);
+
+                // if ($monthly == 0.00 && $total == 0.00) { continue; }
+
+                $toInsert[] = [
+                    'project_id' => $projectId,
+                    'section' => $item['section'],
+                    'title' => $item['title'],
+                    'notes' => $request->input($notesKey, ''),
+                    'payment_method' => $request->input($paymentKey, ''),
+                    'unit_amount' => 0.00,
+                    'monthly_amount' => $monthly,
+                    'total_amount' => $total,
+                    'quantity' => null,
+                    'order' => $order++,
+                ];
+            }
+
+            if ($item['type'] === 'salary') {
+                $salaryKey = $k . '_salary';
+                $countKey = $k . '_count';
+                $monthlyCostKey = $k . '_monthly_cost';
+                $totalKey = $k . '_total_cost';
+                $notesKey = $k . '_notes';
+                $paymentKey = $k . '_payment_method';
+
+                $salary = $this->toDecimal($request->input($salaryKey), true);
+                $count = $request->input($countKey);
+                $monthlyCost = $this->toDecimal($request->input($monthlyCostKey), true);
+                $total = $this->toDecimal($request->input($totalKey), true);
+
+                // if ($salary == 0.00 && $monthlyCost == 0.00 && $total == 0.00) { continue; }
+
+                $toInsert[] = [
+                    'project_id' => $projectId,
+                    'section' => $item['section'],
+                    'title' => $item['title'],
+                    'notes' => $request->input($notesKey, ''),
+                    'payment_method' => $request->input($paymentKey, ''),
+                    'unit_amount' => $salary,
+                    'monthly_amount' => $monthlyCost,
+                    'total_amount' => $total,
+                    'quantity' => $count ? intval($count) : null,
+                    'order' => $order++,
+                ];
+            }
+
+            if ($item['type'] === 'commission') {
+                $perUnitKey = $k . '_per_unit';
+                $totalKey = $k . '_total';
+                $notesKey = $k . '_notes';
+                $paymentKey = $k . '_payment_method';
+
+                $perUnit = $this->toDecimal($request->input($perUnitKey), true);
+                $total = $this->toDecimal($request->input($totalKey), true);
+
+                // if ($perUnit == 0.00 && $total == 0.00) { continue; }
+
+                $toInsert[] = [
+                    'project_id' => $projectId,
+                    'section' => $item['section'],
+                    'title' => $item['title'],
+                    'notes' => $request->input($notesKey, ''),
+                    'payment_method' => $request->input($paymentKey, ''),
+                    'unit_amount' => $perUnit,
+                    'monthly_amount' => 0.00,
+                    'total_amount' => $total,
+                    'quantity' => null,
+                    'order' => $order++,
+                ];
+            }
         }
 
-        $data = $request->all();
-        return $this->generateExcel($data);
+        if (!empty($toInsert)) {
+            foreach ($toInsert as $row) {
+                BudgetItem::create($row);
+            }
+        }
     }
 
-    /**
-     * إنشاء ملف Excel
-     */
-    private function generateExcel($data)
+    protected function toDecimal($val, $forceZeroWhenNull = false)
     {
-        $fileName = 'project_cost_' . date('Y-m-d') . '.csv';
-
-        $headers = [
-            'Content-Type' => 'text/csv; charset=UTF-8',
-            'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
-        ];
-
-        $callback = function () use ($data) {
-            $file = fopen('php://output', 'w');
-
-            // Add BOM for UTF-8
-            fwrite($file, "\xEF\xBB\xBF");
-
-            fputcsv($file, ['نوع الوحدة', 'العدد', 'متوسط السعر', 'الإجمالي']);
-
-            if (isset($data['villa_count'])) {
-                fputcsv($file, [
-                    'فيلا',
-                    $data['villa_count'],
-                    number_format($data['villa_price']),
-                    number_format($data['villa_count'] * $data['villa_price'])
-                ]);
-            }
-
-            if (isset($data['townhouse_count'])) {
-                fputcsv($file, [
-                    'تاون هاوس',
-                    $data['townhouse_count'],
-                    number_format($data['townhouse_price']),
-                    number_format($data['townhouse_count'] * $data['townhouse_price'])
-                ]);
-            }
-
-            if (isset($data['apartment_count'])) {
-                fputcsv($file, [
-                    'شقة',
-                    $data['apartment_count'],
-                    number_format($data['apartment_price']),
-                    number_format($data['apartment_count'] * $data['apartment_price'])
-                ]);
-            }
-
-            fclose($file);
-        };
-
-        return response()->stream($callback, 200, $headers);
-    }
-    public function results()
-    {
-        // إذا لم تكن هناك بيانات، ارجع إلى الصفحة الرئيسية
-        if (!session()->has('cost_calculation_data')) {
-            return redirect()->route('admin.cost.legislator.index');
+        if ($val === null || $val === '') {
+            return $forceZeroWhenNull ? 0.00 : null;
         }
 
-        return view('cost_legislator.results', [
-            'data' => session('cost_calculation_data'),
-            'results' => session('cost_calculation_results')
+        if (is_string($val)) {
+            $val = str_replace([' ', ','], ['', '.'], $val);
+        }
+
+        if (is_numeric($val)) {
+            return round((float)$val, 2);
+        }
+
+        return $forceZeroWhenNull ? 0.00 : null;
+    }
+
+    protected function validateRequest(Request $request)
+    {
+        return $request->validate([
+            'name' => 'nullable|string|max:255',
         ]);
+    }
+
+    public function destroy($site, $id)
+    {
+        $project = Project::where('site', $site)->findOrFail($id);
+
+        DB::beginTransaction();
+        try {
+            $project->budgetItems()->delete();
+            $project->delete();
+
+            DB::commit();
+            return redirect()->route('admin.cost_legislator.index', $site)->with('success', 'Deleted');
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return redirect()->back()->with('error', 'خطأ أثناء الحذف: ' . $e->getMessage());
+        }
     }
 }

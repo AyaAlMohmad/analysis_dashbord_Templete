@@ -20,7 +20,7 @@ class ProjectSummaryController extends ReportBaseController
         $dhahranProjectSummary = $this->getDhahranProjectSummaryReport($from_date, $to_date);
         $jeddahProjectSummary = $this->getJeddahProjectSummaryReport($from_date, $to_date);
         $alfursanProjectSummary = $this->getAlfursanProjectSummaryReport($from_date, $to_date);
-// dd($jeddahProjectSummary);
+// dd($jeddahProjectSummary,$dhahranProjectSummary,$albashaerProjectSummary,$alfursanProjectSummary);
         return view($this->reportView, [
             'from_date' => $from_date,
             'to_date' => $to_date,

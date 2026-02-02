@@ -10,7 +10,6 @@ use App\Http\Controllers\ComprehensiveReport\DisinterestReasonsController;
 use App\Http\Controllers\ComprehensiveReport\MapController;
 use App\Http\Controllers\ComprehensiveReport\ProjectSummaryController;
 use App\Http\Controllers\ComprehensiveReport\SiteController;
-use App\Http\Controllers\ComprehensiveReport\StatusController;
 use App\Http\Controllers\ComprehensiveReport\TargetedReportController;
 use App\Http\Controllers\ComprehensiveReport\UnitDetailsController;
 use App\Http\Controllers\ComprehensiveReport\UnitSalesController;
@@ -29,7 +28,6 @@ use App\Http\Controllers\LeadsSourcesReportController;
 use App\Http\Controllers\LeadsStatusLogController;
 use App\Http\Controllers\LeadsStatusReportController;
 use App\Http\Controllers\UserController;
-
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProjectProgressController;
 use App\Http\Controllers\SalesController;
@@ -40,8 +38,11 @@ use App\Http\Controllers\RoleController;
 use App\Http\Controllers\CostLegislatorController;
 use App\Http\Controllers\StaffTreeController;
 use App\Http\Controllers\FinalContractsController;
-
-
+use App\Http\Controllers\CancellationsController;
+use App\Http\Controllers\CallsReportController;
+use App\Http\Controllers\ReservedUnitsController;
+use App\Http\Controllers\ContractReportController;
+use App\Http\Controllers\ComprehensiveReport\StatusController;
 
 /*
 |--------------------------------------------------------------------------
@@ -74,11 +75,13 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
         }
         return redirect()->back();
     })->name('lang.switch')->middleware('web');
+
     Route::get('/', [DashboardController::class, 'index'])->name('index');
     Route::get('/Analysis', [DashboardController::class, 'Analysis'])->name('Analysis');
     Route::put('/project-progress/update', [DashboardController::class, 'updateProjectProgress'])
         ->name('project-progress.update');
-    Route::get('/appointment', [AppointmentReportController::class, 'index'])->name(('appointment'));
+
+    Route::get('/appointment', [AppointmentReportController::class, 'index'])->name('appointment');
     Route::post('/appointment/export', [AppointmentReportController::class, 'export'])->name('appointments.export');
     Route::get('/appointment-log/{site}', [AppointmentLogController::class, 'log'])->name('appointments.log');
     Route::get('/appointments/logs/{site}', [AppointmentLogController::class, 'showLog'])->name('appointments.logs');
@@ -94,14 +97,10 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::get('/items/unitStages', [ItemReportController::class, 'unitStages'])->name('items.unitStages');
     Route::get('/items/unitStatisticsByStage', [ItemReportController::class, 'unitStatisticsByStage'])->name('items.unitStatisticsByStage');
 
-
-
-
     Route::get('/leads-source', [LeadsSourcesReportController::class, 'index'])->name('leads-sources');
     Route::post('/leads-source/export', [LeadsSourcesReportController::class, 'export'])->name('leads-sources.export');
     Route::get('/leads-source-log/{site}', [LeadsSourcesLogController::class, 'log'])->name('leads-sources.log');
     Route::get('/leads-sources/logs/{site}', [LeadsSourcesLogController::class, 'showLog'])->name('leads-sources.logs');
-
 
     Route::get('/leads-status', [LeadsStatusReportController::class, 'index'])->name('leads-status');
     Route::post('/leads-status/export', [LeadsStatusReportController::class, 'export'])->name('leads-status.export');
@@ -120,7 +119,6 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::get('/call/logs/{site}', [CallLogsLogController::class, 'showLog'])->name('call.logs');
     Route::get('/call-logs/{site}/statistics', [CallLogsLogController::class, 'statistics'])->name('call.statistics');
 
-
     Route::get('/users', [UserController::class, 'index'])->name('users.index');
     Route::get('/users/create', [UserController::class, 'create'])->name('users.create');
     Route::post('/users', [UserController::class, 'store'])->name('users.store');
@@ -132,7 +130,6 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     // Routes إضافية
     Route::get('/users/{user}/manage-permissions', [UserController::class, 'managePermissions'])
         ->name('users.manage-permissions');
-
     Route::put('/users/{user}/update-permissions', [UserController::class, 'updatePermissions'])
         ->name('users.update-permissions');
 
@@ -142,6 +139,7 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::get('/project-progress/{id}/edit', [ProjectProgressController::class, 'edit'])->name('project-progress.edit');
     Route::put('/project-progress/{id}', [ProjectProgressController::class, 'update'])->name('project-progress.update');
     Route::delete('/project-progress/{id}', [ProjectProgressController::class, 'destroy'])->name('project-progress.destroy');
+
     Route::get('/reports/itemReport', [ItemReportController::class, 'itemReport'])->name('reports.item');
     Route::post('/reports/itemReport/result', [ItemReportController::class, 'itemReportResult'])->name('reports.itemReport.result');
 
@@ -149,10 +147,9 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::post('/reports/team-category/result', [TeamController::class, 'teamCategorySearch'])->name('reports.teamCategory.result');
     Route::get('/reports/team', [TeamController::class, 'teamReport'])->name('reports.teamReport');
     Route::post('/reports/team/result', [TeamController::class, 'teamReportSearch'])->name('reports.teamReport.result');
+
     Route::get('/sales/report', [SalesController::class, 'salesReport'])->name('sales.report');
     Route::post('/sales/report/result', [SalesController::class, 'salesReportResult'])->name('sales.report.result');
-
-
 
     Route::get('/reports/contracts', [ItemReportController::class, 'contractsReport'])->name('reports.contracts');
     Route::post('/reports/contracts/result', [ItemReportController::class, 'contractsReportResult'])->name('reports.contracts.result');
@@ -168,11 +165,12 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::get('/campaign/result', [CrmAdvertisingCampaignController::class, 'show'])->name('campaign.show');
 
     Route::get('/admin/campaign/sources', [CrmAdvertisingCampaignController::class, 'getSources'])->name('campaign.sources');
-    Route::get('/admin/campaign/tags', [CrmAdvertisingCampaignController::class, 'getTags'])->name('campaign.tags');
+    Route::get('/campaign/tags', [CrmAdvertisingCampaignController::class, 'getTags'])->name('campaign.tags');
+
     Route::get('/comprehensive/form', [ComprehensiveReportController::class, 'form'])->name('comprehensive.form');
-    // Route::post('/comprehensive', [ComprehensiveReportController::class, 'index'])->name('comprehensive.index');
     Route::post('/comprehensive', [ComprehensiveReportController::class, 'store'])->name('comprehensive.store');
     Route::get('/comprehensive', [ComprehensiveReportController::class, 'show'])->name('comprehensive.show');
+
     // Map Report
     Route::get('/comprehensive/map', [MapController::class, 'showForm'])->name('comprehensive.map.form');
     Route::post('/comprehensive/map', [MapController::class, 'processForm'])->name('comprehensive.map.process');
@@ -219,15 +217,13 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
 
     // Site
     Route::put('/comprehensive/site/{site}', [SiteController::class, 'update'])->name('comprehensive.site.update');
-
     Route::get('/comprehensive/site', [SiteController::class, 'index'])->name('comprehensive.site.index');
     Route::post('/comprehensive/site', [SiteController::class, 'store'])->name('comprehensive.site.store');
     Route::get('/comprehensive/site/{id}', [SiteController::class, 'show'])->name('comprehensive.site.show');
     Route::post('/comprehensive/site/store-or-update', [SiteController::class, 'storeOrUpdate'])->name('comprehensive.site.storeOrUpdate');
+    Route::delete('/comprehensive/site/{site}', [SiteController::class, 'destroy'])->name('comprehensive.site.destroy');
 
     Route::get('/campaign/tags', [CrmAdvertisingCampaignController::class, 'getTags'])->name('campaign.tags');
-
-    Route::delete('/comprehensive/site/{site}', [SiteController::class, 'destroy'])->name('comprehensive.site.destroy');
 
     // جميع الرواتب تأخذ site كمعامل
     Route::get('/project-plans/{site}', [ProjectPlanController::class, 'index'])->name('project_plan.index');
@@ -237,14 +233,22 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
     Route::put('/project-plans/{site}/update/{id}', [ProjectPlanController::class, 'update'])->name('project-plans.update');
     Route::delete('/project-plans/{site}/destroy/{id}', [ProjectPlanController::class, 'destroy'])->name('project-plans.destroy');
     Route::post('/project-plans/{site}/update-status/{id}', [ProjectPlanController::class, 'updateStatus'])->name('project-plans.update-status');
-    Route::middleware(['auth', 'admin'])->group(function () {
-        Route::get('/cost-legislator', [CostLegislatorController::class, 'index'])->name('cost.legislator.index');
-        Route::post('/cost-legislator/calculate', [CostLegislatorController::class, 'calculate'])->name('cost.legislator.calculate');
-        Route::get('/cost-legislator/results', [CostLegislatorController::class, 'results'])->name('cost.legislator.results');
-        Route::post('/cost-legislator/export', [CostLegislatorController::class, 'export'])->name('cost.legislator.export');
-    });
+
+    Route::get('cost-legislator/{site}', [CostLegislatorController::class, 'index'])->name('cost_legislator.index');
+    Route::get('cost-legislator/{site}/create', [CostLegislatorController::class, 'create'])->name('cost_legislator.create');
+    Route::post('cost-legislator/{site}', [CostLegislatorController::class, 'store'])->name('cost_legislator.store');
+    Route::get('cost-legislator/{site}/{id}/edit', [CostLegislatorController::class, 'edit'])->name('cost_legislator.edit');
+    Route::put('cost-legislator/{site}/{id}', [CostLegislatorController::class, 'update'])->name('cost_legislator.update');
+    Route::delete('cost-legislator/{site}/{id}', [CostLegislatorController::class, 'destroy'])->name('cost_legislator.destroy');
+
+    // شجرة الموظفين
     Route::get('/staff-tree', [StaffTreeController::class, 'index'])->name('staff-tree.index');
-    Route::get('/staff-tree/project/{id}', [StaffTreeController::class, 'getProject'])->name('staff-tree.project');
+    Route::get('/staff-tree/create', [StaffTreeController::class, 'create'])->name('staff-tree.create');
+    Route::post('/staff-tree', [StaffTreeController::class, 'store'])->name('staff-tree.store');
+    Route::get('/staff-tree/{staff_tree}/edit', [StaffTreeController::class, 'edit'])->name('staff-tree.edit');
+    Route::put('/staff-tree/{staff_tree}', [StaffTreeController::class, 'update'])->name('staff-tree.update');
+    Route::delete('/staff-tree/{staff_tree}', [StaffTreeController::class, 'destroy'])->name('staff-tree.destroy');
+
     Route::prefix('final-contracts')->group(function () {
         Route::get('/', [FinalContractsController::class, 'index'])->name('final-contracts.index');
         Route::get('/search', [FinalContractsController::class, 'search'])->name('final-contracts.search');
@@ -257,6 +261,44 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->as('admin.')->group(funct
         Route::delete('/{id}', [FinalContractsController::class, 'destroy'])->name('final-contracts.destroy');
         Route::get('/statistics/overview', [FinalContractsController::class, 'statistics'])->name('final-contracts.statistics');
     });
+
+
+    Route::prefix('cancellations')->name('admin.cancellations.')->group(function () {
+        Route::get('/projects', [CancellationsController::class, 'projects'])->name('projects');
+        Route::get('/project/{project}', [CancellationsController::class, 'projectCancellations'])->name('project');
+    });
+
+    // روابط تقارير المكالمات المصححة
+    Route::prefix('calls-report')->name('calls.')->group(function () {
+        Route::get('/', [CallsReportController::class, 'projects'])->name('index');
+        Route::get('/projects', [CallsReportController::class, 'projects'])->name('projects');
+        Route::get('/project/{project}', [CallsReportController::class, 'projectCalls'])->name('project');
+    });
+
+    // اختبار الـ API
+    Route::get('/api-test/{project?}', [ContractReportController::class, 'testApi'])
+        ->where('project', 'dhahran|bashaer|jeddah|alfursan')
+        ->name('api.test');
+
+    // تقارير العقود الموقعة
+    Route::prefix('contracts')->name('contracts.')->group(function () {
+        Route::get('/projects', [ContractReportController::class, 'index'])->name('projects');
+        Route::get('/project/{project}', [ContractReportController::class, 'show'])->name('project');
+    });
+    Route::get('/reserved-units', [ReservedUnitsController::class, 'index'])
+        ->name('reserved-units.index');
+    Route::get('/reserved-units/project/{project}', [ReservedUnitsController::class, 'show'])
+        ->name('reserved-units.show');
+    Route::get('/reserved-units/export/{project}', [ReservedUnitsController::class, 'export'])
+        ->name('reserved-units.export');
+    Route::get('reserved-units/{project}/export/excel', [ReservedUnitsController::class, 'exportExcel'])->name('reserved-units.export.excel');
+    Route::get('reserved-units/{project}/export/pdf', [ReservedUnitsController::class, 'exportPdf'])->name('reserved-units.export.pdf');
+    Route::get('/debug-api/{project}', [ReservedUnitsController::class, 'debugApi'])
+        ->name('debug-api');
 });
+
+
+
 Route::get('/api/sites/filter', [SiteController::class, 'filterByDate'])->name('api.sites.filter');
+
 require __DIR__ . '/auth.php';

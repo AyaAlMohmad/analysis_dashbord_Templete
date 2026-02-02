@@ -52,5 +52,13 @@ return [
     'system_management_permissions'=>'الصلاحيات',
     'staff_tree'=>'شجرة الموظفين',
     'cost_legislator'=>'حسابات التكاليف',
+      'cancellations' => 'تقارير الإلغاءات',
+    'cancellations_dashboard' => 'لوحة الإلغاءات',
+    'cancellations_dhahran' => 'إلغاءات الظهران',
+    'cancellations_bashaer' => 'إلغاءات البشائر',
+    'cancellations_jeddah' => 'إلغاءات جدة',
+    'cancellations_alfursan' => 'إلغاءات الفرسان',
+    'calls_reports' => 'تقارير المكالمات',
+    'reserved_units_reports' => 'الوحدات المحجوزة',
 ];
 

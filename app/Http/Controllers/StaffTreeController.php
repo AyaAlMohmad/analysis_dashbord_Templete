@@ -3,256 +3,432 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
+use App\Models\StaffTree;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class StaffTreeController extends Controller
 {
     protected $reportView = 'staff_tree.index';
-    protected $formRouteName = 'admin.comprehensive.staff-tree.process';
 
+    /**
+     * التحقق من الصلاحية مع رسالة خطأ مخصصة
+     */
+    private function checkPermission($permission, $message = 'ليس لديك صلاحية للقيام بهذا الإجراء')
+    {
+        if (!auth()->user()->userCan($permission)) {
+            // إذا كان عنده صلاحية عرض على الأقل، اظهر له رسالة لطيفة
+            if (auth()->user()->userCan('view_staff_tree')) {
+                return redirect()->route('admin.staff-tree.index')
+                    ->with('error', $message);
+            }
+            abort(403, $message);
+        }
+        return null;
+    }
+
+    /**
+     * عرض شجرة الموظفين لجميع المشاريع
+     */
     public function index(Request $request)
     {
-        $albashaerStaffTree = $this->getAlbashaerStaffTreeReport();
-        $dhahranStaffTree = $this->getDhahranStaffTreeReport();
-        $jeddahStaffTree = $this->getJeddahStaffTreeReport();
-        $alfursanStaffTree = $this->getAlfursanStaffTreeReport();
+        if (!auth()->user()->userCan('view_staff_tree')) {
+            abort(403, 'ليس لديك صلاحية لعرض شجرة الموظفين');
+        }
+
+        // جلب البيانات من قاعدة البيانات المحلية
+        $projects = ['jeddah', 'albashaer', 'dhahran', 'alfursan'];
+        $staffTrees = [];
+
+        foreach ($projects as $project) {
+            $staffTrees[$project] = $this->getStaffTreeByProject($project);
+        }
+
+        // تمرير صلاحيات المستخدم للـ view
+        $userPermissions = [
+            'can_create' => auth()->user()->userCan('create_staff'),
+            'can_edit' => auth()->user()->userCan('edit_staff'),
+            'can_delete' => auth()->user()->userCan('delete_staff'),
+        ];
 
         return view($this->reportView, [
-            'albashaerStaffTree' => $albashaerStaffTree,
-            'dhahranStaffTree' => $dhahranStaffTree,
-            'jeddahStaffTree' => $jeddahStaffTree,
-            'alfursanStaffTree' => $alfursanStaffTree,
+            'jeddahStaffTree' => $staffTrees['jeddah'],
+            'albashaerStaffTree' => $staffTrees['albashaer'],
+            'dhahranStaffTree' => $staffTrees['dhahran'],
+            'alfursanStaffTree' => $staffTrees['alfursan'],
+            'userPermissions' => $userPermissions,
         ]);
     }
 
-    private function getAlbashaerStaffTreeReport()
+    /**
+     * عرض نموذج إضافة موظف جديد
+     */
+    public function create()
     {
-        try {
-            $response = Http::get('https://crm.azyanalbashaer.com/api/custom-reports/api_staff_tree');
+        $error = $this->checkPermission('create_staff', 'ليس لديك صلاحية لإضافة موظفين');
+        if ($error) return $error;
 
-            if ($response->successful()) {
-                $data = $response->json();
+        // جلب المديرين النشطين لعرضهم في القائمة
+        $managers = StaffTree::where('is_active', true)
+            ->orderBy('name')
+            ->get();
 
-                if ($data['status'] ?? false) {
-                    return $this->transformStaffData($data, 'البشائر');
-                }
-            }
-        } catch (\Exception $e) {
-            Log::error("Albashaer Staff Tree API Error: " . $e->getMessage());
-        }
-
-        return [
-            'status' => false,
-            'message' => 'Failed to fetch staff tree report from Albashaer API',
-            'data' => [],
-        ];
+        return view('staff_tree.create', compact('managers'));
     }
 
-    private function getDhahranStaffTreeReport()
+    /**
+     * حفظ الموظف الجديد
+     */
+    public function store(Request $request)
     {
+        $error = $this->checkPermission('create_staff', 'ليس لديك صلاحية لإضافة موظفين');
+        if ($error) return $error;
+
+        // التحقق من البيانات
+        $request->validate([
+            'name' => 'required|string|max:255',
+            'position' => 'required|string|max:255',
+            'department' => 'required|string|max:255',
+            'project' => 'required|string|max:255',
+            'manager_id' => 'nullable|exists:staff_tree,id',
+            'email' => 'nullable|email|max:255',
+            'phone' => 'nullable|string|max:20',
+            'is_active' => 'boolean',
+            'sort_order' => 'nullable|integer|min:0',
+        ]);
+
         try {
-            $response = Http::get('https://crm.azyanaldhahran.com/api/custom-reports/api_staff_tree');
+            // إنشاء الموظف الجديد
+            StaffTree::create([
+                'name' => $request->name,
+                'position' => $request->position,
+                'department' => $request->department,
+                'project' => $request->project,
+                'manager_id' => $request->manager_id,
+                'email' => $request->email,
+                'phone' => $request->phone,
+                'is_active' => $request->is_active ?? true,
+                'sort_order' => $request->sort_order ?? 0,
+            ]);
 
-            if ($response->successful()) {
-                $data = $response->json();
+            return redirect()->route('admin.staff-tree.index')
+                ->with('success', 'تم إضافة الموظف بنجاح');
 
-                if ($data['status'] ?? false) {
-                    return $this->transformStaffData($data, 'الظهران');
-                }
-            }
         } catch (\Exception $e) {
-            Log::error("Dhahran Staff Tree API Error: " . $e->getMessage());
+            Log::error('Error creating staff: ' . $e->getMessage());
+            
+            return redirect()->back()
+                ->with('error', 'حدث خطأ أثناء إضافة الموظف: ' . $e->getMessage())
+                ->withInput();
         }
-
-        return [
-            'status' => false,
-            'message' => 'Failed to fetch staff tree report from Dhahran API',
-            'data' => [],
-        ];
     }
 
-    private function getJeddahStaffTreeReport()
+    /**
+     * عرض نموذج تعديل موظف
+     */
+    public function edit($id)
     {
-        try {
-            $response = Http::get('https://crm.azyanjeddah.com/api/custom-reports/api_staff_tree');
+        $error = $this->checkPermission('edit_staff', 'ليس لديك صلاحية لتعديل بيانات الموظفين');
+        if ($error) return $error;
 
-            if ($response->successful()) {
-                $data = $response->json();
+        // البحث عن الموظف
+        $employee = StaffTree::findOrFail($id);
 
-                if ($data['status'] ?? false) {
-                    return $this->transformStaffData($data, 'جدة');
-                }
-            }
-        } catch (\Exception $e) {
-            Log::error("Jeddah Staff Tree API Error: " . $e->getMessage());
-        }
+        // جلب المديرين (جميع الموظفين النشطين عدا الموظف الحالي)
+        $managers = StaffTree::where('is_active', true)
+            ->where('id', '!=', $id) // استثناء الموظف الحالي
+            ->orderBy('name')
+            ->get();
 
-        return [
-            'status' => false,
-            'message' => 'Failed to fetch staff tree report from Jeddah API',
-            'data' => [],
-        ];
+        return view('staff_tree.edit', compact('employee', 'managers'));
     }
 
-    private function getAlfursanStaffTreeReport()
+    /**
+     * تحديث بيانات الموظف
+     */
+    public function update(Request $request, $id)
     {
+        $error = $this->checkPermission('edit_staff', 'ليس لديك صلاحية لتعديل بيانات الموظفين');
+        if ($error) return $error;
+
+        // التحقق من البيانات
+        $request->validate([
+            'name' => 'required|string|max:255',
+            'position' => 'required|string|max:255',
+            'department' => 'required|string|max:255',
+            'project' => 'required|string|max:255',
+            'manager_id' => 'nullable|exists:staff_tree,id',
+            'email' => 'nullable|email|max:255',
+            'phone' => 'nullable|string|max:20',
+            'is_active' => 'boolean',
+            'sort_order' => 'nullable|integer|min:0',
+        ]);
+
         try {
-            $response = Http::get('https://crm.azyanalfursan.com/api/custom-reports/api_staff_tree');
+            // البحث عن الموظف
+            $employee = StaffTree::findOrFail($id);
 
-            if ($response->successful()) {
-                $data = $response->json();
-
-                if ($data['status'] ?? false) {
-                    return $this->transformStaffData($data, 'الفرسان');
-                }
+            // منع التحديث إذا كان المدير هو نفس الموظف
+            if ($request->manager_id == $id) {
+                return redirect()->back()
+                    ->with('error', 'لا يمكن أن يكون الموظف مديراً لنفسه')
+                    ->withInput();
             }
-        } catch (\Exception $e) {
-            Log::error("Alfursan Staff Tree API Error: " . $e->getMessage());
-        }
 
-        return [
-            'status' => false,
-            'message' => 'Failed to fetch staff tree report from Alfursan API',
-            'data' => [],
-        ];
+            // تحديث البيانات
+            $employee->update([
+                'name' => $request->name,
+                'position' => $request->position,
+                'department' => $request->department,
+                'project' => $request->project,
+                'manager_id' => $request->manager_id,
+                'email' => $request->email,
+                'phone' => $request->phone,
+                'is_active' => $request->is_active ?? true,
+                'sort_order' => $request->sort_order ?? 0,
+            ]);
+
+            return redirect()->route('admin.staff-tree.index')
+                ->with('success', 'تم تحديث بيانات الموظف بنجاح');
+
+        } catch (\Exception $e) {
+            Log::error('Error updating staff: ' . $e->getMessage());
+            
+            return redirect()->back()
+                ->with('error', 'حدث خطأ أثناء تحديث البيانات: ' . $e->getMessage())
+                ->withInput();
+        }
     }
 
-    private function transformStaffData($apiData, $projectName)
+    /**
+     * حذف موظف
+     */
+    public function destroy($id)
     {
-        // البيانات بتكون في apiData['data']['staff'] و apiData['data']['roles']
-        $staffData = $apiData['data']['staff'] ?? [];
-        $rolesData = $apiData['data']['roles'] ?? [];
+        $error = $this->checkPermission('delete_staff', 'ليس لديك صلاحية لحذف الموظفين');
+        if ($error) return $error;
 
-        logger('Staff Data Count for ' . $projectName . ': ' . count($staffData));
-        logger('Roles Data Count for ' . $projectName . ': ' . count($rolesData));
+        try {
+            // البحث عن الموظف
+            $employee = StaffTree::findOrFail($id);
 
-        // إذا ما في بيانات، رجع مصفوفة فاضية
-        if (empty($staffData)) {
+            // تحويل الموظفين التابعين لمدير آخر (جعلهم بدون مدير)
+            StaffTree::where('manager_id', $id)
+                ->update(['manager_id' => null]);
+
+            // حذف الموظف
+            $employee->delete();
+
+            return redirect()->route('admin.staff-tree.index')
+                ->with('success', 'تم حذف الموظف بنجاح');
+
+        } catch (\Exception $e) {
+            Log::error('Error deleting staff: ' . $e->getMessage());
+            
+            return redirect()->route('admin.staff-tree.index')
+                ->with('error', 'حدث خطأ أثناء حذف الموظف: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * جلب بيانات شجرة الموظفين لمشروع معين
+     */
+    private function getStaffTreeByProject($project)
+    {
+        try {
+            $employees = StaffTree::where('project', $project)
+                ->where('is_active', true)
+                ->with('manager')
+                ->orderBy('sort_order')
+                ->orderBy('name')
+                ->get();
+
+            // إذا ما في موظفين، رجع مصفوفة فاضية
+            if ($employees->isEmpty()) {
+                return [
+                    'status' => true,
+                    'data' => [
+                        'manager' => '',
+                        'manager_title' => '',
+                        'service_title' => 'خدمات ' . $this->getProjectName($project),
+                        'total_employees' => 0,
+                        'employees' => [],
+                        'positions' => [],
+                        'departments' => [],
+                        'employees_data' => []
+                    ]
+                ];
+            }
+
+            // استخراج المدير (الموظف بدون مدير أو أول موظف)
+            $manager = $employees->where('manager_id', null)->first() ?? $employees->first();
+
             return [
                 'status' => true,
                 'data' => [
-                    'manager' => '',
-                    'manager_title' => '',
-                    'service_title' => 'خدمات ' . $projectName,
-                    'total_employees' => 0,
-                    'employees' => [],
-                    'positions' => [],
-                    'departments' => [],
+                    'manager' => $manager->name,
+                    'manager_title' => $manager->position,
+                    'service_title' => 'خدمات ' . $this->getProjectName($project),
+                    'total_employees' => $employees->count(),
+                    'employees' => $employees->take(10)->pluck('name')->toArray(), // أول 10 موظفين
+                    'positions' => $this->groupByPosition($employees),
+                    'departments' => $employees->pluck('department')->unique()->values()->toArray(),
+                    'employees_data' => $employees // البيانات الكاملة للعرض والأزرار
                 ]
             ];
-        }
 
-        // استخراج البيانات الحقيقية
-        $manager = $this->extractManager($staffData);
-        $positions = $this->groupEmployeesByRole($staffData, $rolesData);
-        $employees = $this->extractEmployeeNames($staffData);
-        $departments = $this->extractDepartmentsFromRoles($rolesData);
-
-        return [
-            'status' => true,
-            'data' => [
-                'manager' => $manager['name'] ?? '',
-                'manager_title' => $manager['role_name'] ?? '',
-                'service_title' => 'خدمات ' . $projectName,
-                'total_employees' => count($staffData),
-                'employees' => $employees,
-                'positions' => $positions,
-                'departments' => $departments,
-            ]
-        ];
-    }
-
-    private function extractManager($staffData)
-    {
-        // خذ أول موظف نشط كمدير
-        foreach ($staffData as $employee) {
-            if (($employee['active'] ?? '0') === '1') {
-                $name = $this->getArabicName($employee);
-                if (!empty(trim($name))) {
-                    return [
-                        'name' => $name,
-                        'role_name' => $employee['role_name'] ?? 'مدير'
-                    ];
-                }
-            }
-        }
-        
-        return ['name' => '', 'role_name' => ''];
-    }
-
-    private function getArabicName($employee)
-    {
-        try {
-            $firstNameJson = $employee['firstname'] ?? '{"ar": ""}';
-            $lastNameJson = $employee['lastname'] ?? '{"ar": ""}';
-            
-            $firstNameArray = json_decode($firstNameJson, true) ?? [];
-            $lastNameArray = json_decode($lastNameJson, true) ?? [];
-            
-            $firstName = $firstNameArray['ar'] ?? $employee['firstname'] ?? '';
-            $lastName = $lastNameArray['ar'] ?? $employee['lastname'] ?? '';
-            
-            return trim($firstName . ' ' . $lastName);
         } catch (\Exception $e) {
-            return $employee['firstname'] . ' ' . $employee['lastname'];
+            Log::error("Error getting staff tree for project {$project}: " . $e->getMessage());
+
+            return [
+                'status' => false,
+                'message' => 'فشل في جلب بيانات شجرة الموظفين',
+                'data' => []
+            ];
         }
     }
 
-    private function groupEmployeesByRole($staffData, $rolesData)
+    /**
+     * تجميع الموظفين حسب المنصب
+     */
+    private function groupByPosition($employees)
     {
-        $positions = [];
-        
-        // إنشاء lookup table للأدوار
-        $rolesLookup = [];
-        foreach ($rolesData as $role) {
-            $rolesLookup[$role['roleid']] = $role['name'];
-        }
-        
-        foreach ($staffData as $employee) {
-            $roleId = $employee['role'];
-            $roleName = $rolesLookup[$roleId] ?? $employee['role_name'] ?? 'موظف';
-            $employeeName = $this->getArabicName($employee);
-            
-            if (empty(trim($employeeName))) {
-                continue; // تخطى إذا الاسم فاضي
-            }
-            
-            if (!isset($positions[$roleName])) {
-                $positions[$roleName] = [];
-            }
-            
-            $positions[$roleName][] = $employeeName;
-        }
-        
-        return $positions;
+        return $employees->groupBy('position')
+            ->map(function ($group) {
+                return $group->map(function ($employee) {
+                    return [
+                        'id' => $employee->id,
+                        'name' => $employee->name,
+                        'position' => $employee->position,
+                        'department' => $employee->department
+                    ];
+                })->toArray();
+            })
+            ->toArray();
     }
 
-    private function extractEmployeeNames($staffData)
+    /**
+     * تحويل اسم المشروع للإنجليزية
+     */
+    private function getProjectName($project)
     {
-        $names = [];
-        
-        foreach ($staffData as $employee) {
-            $name = $this->getArabicName($employee);
-            if (!empty(trim($name))) {
-                $names[] = $name;
-            }
-        }
-        
-        return array_slice($names, 0, 10); // خذ أول 10 موظفين فقط
+        $names = [
+            'jeddah' => 'جدة',
+            'albashaer' => 'البشائر', 
+            'dhahran' => 'الظهران',
+            'alfursan' => 'الفرسان'
+        ];
+
+        return $names[$project] ?? $project;
     }
 
-    private function extractDepartmentsFromRoles($rolesData)
+    /**
+     * عرض بيانات موظف مفصل
+     */
+    public function show($id)
     {
-        $departments = [];
-        
-        foreach ($rolesData as $role) {
-            $roleName = $role['name'];
-            if (!in_array($roleName, $departments)) {
-                $departments[] = $roleName;
-            }
+        if (!auth()->user()->userCan('view_staff_tree')) {
+            abort(403, 'ليس لديك صلاحية لعرض بيانات الموظف');
         }
+
+        $employee = StaffTree::with(['manager', 'subordinates'])
+            ->findOrFail($id);
+
+        return view('staff_tree.show', compact('employee'));
+    }
+
+    /**
+     * تفعيل/تعطيل موظف
+     */
+    public function toggleStatus($id)
+    {
+        $error = $this->checkPermission('edit_staff', 'ليس لديك صلاحية لتعديل حالة الموظف');
+        if ($error) return $error;
+
+        try {
+            $employee = StaffTree::findOrFail($id);
+            $employee->update([
+                'is_active' => !$employee->is_active
+            ]);
+
+            $status = $employee->is_active ? 'مفعل' : 'معطل';
+            return redirect()->route('admin.staff-tree.index')
+                ->with('success', "تم $status الموظف بنجاح");
+
+        } catch (\Exception $e) {
+            Log::error('Error toggling staff status: ' . $e->getMessage());
+            
+            return redirect()->route('admin.staff-tree.index')
+                ->with('error', 'حدث خطأ أثناء تغيير حالة الموظف: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * البحث في شجرة الموظفين
+     */
+    public function search(Request $request)
+    {
+        if (!auth()->user()->userCan('view_staff_tree')) {
+            abort(403, 'ليس لديك صلاحية للبحث في شجرة الموظفين');
+        }
+
+        $query = StaffTree::query();
+
+        if ($request->has('name') && $request->name) {
+            $query->where('name', 'like', '%' . $request->name . '%');
+        }
+
+        if ($request->has('position') && $request->position) {
+            $query->where('position', 'like', '%' . $request->position . '%');
+        }
+
+        if ($request->has('department') && $request->department) {
+            $query->where('department', 'like', '%' . $request->department . '%');
+        }
+
+        if ($request->has('project') && $request->project) {
+            $query->where('project', $request->project);
+        }
+
+        $employees = $query->where('is_active', true)
+            ->with('manager')
+            ->orderBy('name')
+            ->get();
+
+        return view('staff_tree.search', compact('employees'));
+    }
+
+    /**
+     * فحص الصلاحيات - لأغراض التصحيح
+     */
+    public function checkPermissions()
+    {
+        $user = auth()->user();
         
-        return $departments;
+        if (!$user) {
+            return "❌ لا يوجد مستخدم مسجل دخول";
+        }
+
+        $permissions = [
+            'is_admin' => $user->is_admin,
+            'is_progresses' => $user->is_progresses,
+            'is_manger' => $user->is_manger,
+            
+            // صلاحيات staff tree
+            'view_staff_tree' => $user->userCan('view_staff_tree'),
+            'create_staff' => $user->userCan('create_staff'),
+            'edit_staff' => $user->userCan('edit_staff'),
+            'delete_staff' => $user->userCan('delete_staff'),
+        ];
+
+        // جلب بيانات الـ Staff Tree لكل مشروع
+        $projects = ['jeddah', 'albashaer', 'dhahran', 'alfursan'];
+        $staffTrees = [];
+        
+        foreach ($projects as $project) {
+            $staffTrees[$project] = $this->getStaffTreeByProject($project);
+        }
+
+        return view('staff_tree.check_permissions', compact('user', 'permissions', 'staffTrees'));
     }
 }
